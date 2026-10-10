@@ -17,7 +17,10 @@
      CONFIG — imported from config.js
   ================================================================ */
   const BASE_URL = window.DEEPTRACE_CONFIG?.API_BASE_URL || 'http://localhost:8000';
-  const TIMEOUT_MS = window.DEEPTRACE_CONFIG?.TIMEOUT_MS || 120000;
+  const TIMEOUT_MS = window.DEEPTRACE_CONFIG?.TIMEOUT_MS || 600000;
+  const VIDEO_MAX_WAIT_MS = window.DEEPTRACE_CONFIG?.VIDEO_MAX_WAIT_MS || 1800000;
+  const POLL_MS = window.DEEPTRACE_CONFIG?.POLL_MS || 5000;
+  const SLOW_NOTICE_MS = 25000;
 
   /* ================================================================
      MOCK MODE
@@ -27,6 +30,137 @@
   ================================================================ */
   // const MOCK_MODE = true;
   const MOCK_MODE = false;
+  /* ================================================================
+     RENDER FREE TIER HELPERS
+     The free servers sleep when idle, so the first analysis can take
+     several minutes. These helpers show the backend's own plain error
+     text, show a waiting note, and run videos as start + polling.
+  ================================================================ */
+  function serverError(errData, status) {
+    let detail = '';
+    if (errData && typeof errData.detail === 'string') detail = errData.detail;
+    console.error('DeepTrace server answer:', status, detail);
+    let msg;
+    if (status >= 500 && status !== 503) {
+      msg = 'The analysis server had a problem. The free servers may still ' +
+            'be waking up - please wait a minute and try again.';
+    } else {
+      msg = detail || ('Server error ' + status);
+    }
+    const e = new Error(msg);
+    e.isServerMessage = true;
+    return e;
+  }
+
+  function startSlowNotice(text) {
+    let el = null;
+    const timer = setTimeout(() => {
+      try {
+        el = document.createElement('div');
+        el.setAttribute('role', 'status');
+        el.textContent = text;
+        el.style.cssText = 'position:fixed;left:50%;bottom:24px;' +
+          'transform:translateX(-50%);max-width:90%;padding:12px 18px;' +
+          'border-radius:10px;background:#1a1a2e;color:#e8e8f0;' +
+          'border:1px solid #4a4a6a;font:14px/1.4 sans-serif;' +
+          'text-align:center;z-index:99999;';
+        document.body.appendChild(el);
+      } catch (e) { /* the note is optional */ }
+    }, SLOW_NOTICE_MS);
+    return {
+      update(t) { if (el) el.textContent = t; },
+      stop() {
+        clearTimeout(timer);
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+        el = null;
+      }
+    };
+  }
+
+  const SLOW_TEXT = 'The free server may be waking up. The first analysis ' +
+    'after a quiet period can take 3 to 6 minutes. Please keep this page open.';
+
+  function sleepMs(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  async function analyseImage(file) {
+    const notice = startSlowNotice(SLOW_TEXT);
+    try {
+      return await analyseImageCore(file);
+    } finally {
+      notice.stop();
+    }
+  }
+
+  async function analyseVideo(file) {
+    if (MOCK_MODE) return analyseVideoLegacy(file);
+
+    const notice = startSlowNotice(SLOW_TEXT);
+    try {
+      /* 1) upload the video and start the job */
+      const formData = new FormData();
+      formData.append('file', file);
+      let response;
+      try {
+        response = await fetchWithTimeout(
+          BASE_URL + '/analyse/video/start',
+          { method: 'POST', body: formData },
+          TIMEOUT_MS
+        );
+      } catch (err) {
+        handleError(err, 'video');
+      }
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw serverError(errData, response.status);
+      }
+      const started = await response.json();
+      const jobId = started.job_id;
+      if (!jobId) {
+        throw new Error('The server could not start the video analysis. Please try again.');
+      }
+
+      /* 2) ask for the result every few seconds */
+      const t0 = Date.now();
+      let failedPolls = 0;
+      while (Date.now() - t0 < VIDEO_MAX_WAIT_MS) {
+        await sleepMs(POLL_MS);
+        let r;
+        try {
+          r = await fetchWithTimeout(
+            BASE_URL + '/analyse/video/status/' + jobId,
+            { method: 'GET' },
+            60000
+          );
+        } catch (err) {
+          failedPolls += 1;
+          if (failedPolls >= 6) handleError(err, 'video');
+          continue;
+        }
+        if (!r.ok) {
+          const errData = await r.json().catch(() => ({}));
+          throw serverError(errData, r.status);
+        }
+        failedPolls = 0;
+        const st = await r.json();
+        if (st.status === 'done') return st.result;
+        if (st.status === 'error') {
+          console.error('DeepTrace video job error:', st.detail);
+          const e = new Error('The video analysis failed on the server. ' +
+            'Please try again, or use a shorter clip.');
+          e.isServerMessage = true;
+          throw e;
+        }
+        notice.update('Analysing the video... ' + Math.round((Date.now() - t0) / 1000) +
+          ' s so far. Videos can take several minutes on the free server. Please keep this page open.');
+      }
+      throw new Error('The video analysis is taking too long. Please try again later.');
+    } finally {
+      notice.stop();
+    }
+  }
+
 
   /* ================================================================
      FETCH WITH TIMEOUT
@@ -62,6 +196,7 @@
   ================================================================ */
   function handleError(err, type) {
     console.error('DeepTrace API error:', err);
+    if (err.isServerMessage) throw err;
 
     if (err.message.includes('timed out')) {
       throw new Error(err.message);
@@ -71,7 +206,7 @@
       err.message.includes('net::')) {
       throw new Error(
         'Cannot connect to DeepTrace server. ' +
-        'Please make sure the backend is running.'
+        'The free server may still be waking up - please wait a minute and try again.'
       );
     }
     if (err.message.includes('413')) {
@@ -245,7 +380,7 @@
   /* ================================================================
      ANALYSE IMAGE — main public function
   ================================================================ */
-  async function analyseImage(file) {
+  async function analyseImageCore(file) {
     /* MOCK MODE — return fake data after delay */
     if (MOCK_MODE) {
       await simulateDelay(3000 + Math.random() * 2000);
@@ -269,10 +404,7 @@
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      handleError(
-        new Error(errData.error || 'Server error ' + response.status),
-        'image'
-      );
+      throw serverError(errData, response.status);
     }
 
     return response.json();
@@ -282,7 +414,7 @@
   /* ================================================================
      ANALYSE VIDEO — main public function
   ================================================================ */
-  async function analyseVideo(file) {
+  async function analyseVideoLegacy(file) {
     /* MOCK MODE */
     if (MOCK_MODE) {
       await simulateDelay(6000 + Math.random() * 4000);
