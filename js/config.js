@@ -11,6 +11,7 @@
     API_BASE_URL     : params.get('backend') === 'local' ? LOCAL_API_URL : RENDER_API_URL,
     TIMEOUT_MS       : 600000,    /* 10 min: a cold photo can take 3-6 min */
     VIDEO_MAX_WAIT_MS: 1800000,   /* 30 min: longest wait for one video job */
-    POLL_MS          : 5000
+    POLL_MS          : 5000,
+    VIT_WAKE_URL     : params.get('backend') === 'local' ? '' : 'https://deeptrace-vit.onrender.com'
   };
 })();

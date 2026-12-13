@@ -21,6 +21,7 @@
   const VIDEO_MAX_WAIT_MS = window.DEEPTRACE_CONFIG?.VIDEO_MAX_WAIT_MS || 1800000;
   const POLL_MS = window.DEEPTRACE_CONFIG?.POLL_MS || 5000;
   const SLOW_NOTICE_MS = 25000;
+  const VIT_WAKE_URL = window.DEEPTRACE_CONFIG?.VIT_WAKE_URL || '';
 
   /* ================================================================
      MOCK MODE
@@ -84,7 +85,32 @@
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
+
+  /* ================================================================
+     WAKE THE FREE SERVERS
+     Render free services sleep after 15 minutes without traffic. A plain
+     request from the visitor's browser wakes a sleeping service, but the
+     API cannot wake the ViT service by itself (tested on Render). So the
+     page pings both services when it opens and again on Analyse. The
+     answers are ignored; the pings only start the servers early.
+  ================================================================ */
+  let lastWake = 0;
+  function wakeServers() {
+    if (MOCK_MODE) return;
+    const now = Date.now();
+    if (now - lastWake < 300000) return;
+    lastWake = now;
+    const urls = [BASE_URL + '/health'];
+    if (VIT_WAKE_URL) urls.push(VIT_WAKE_URL + '/health');
+    urls.forEach(u => {
+      try {
+        fetch(u, { method: 'GET', mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+      } catch (e) { /* the ping is optional */ }
+    });
+  }
+
   async function analyseImage(file) {
+    wakeServers();
     const notice = startSlowNotice(SLOW_TEXT);
     try {
       return await analyseImageCore(file);
@@ -95,6 +121,7 @@
 
   async function analyseVideo(file) {
     if (MOCK_MODE) return analyseVideoLegacy(file);
+    wakeServers();
 
     const notice = startSlowNotice(SLOW_TEXT);
     try {
@@ -471,6 +498,9 @@
   /* ================================================================
      EXPOSE GLOBALLY
   ================================================================ */
+  /* wake the free servers as soon as the page opens */
+  setTimeout(wakeServers, 1500);
+
   window.DeepTraceAPI = {
     analyseImage,
     analyseVideo,
