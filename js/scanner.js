@@ -405,7 +405,7 @@
 
     /* Frame counter for video */
     if (mediaType === 'video') {
-      startFrameCounter(30);
+      if (frameCounter) frameCounter.hidden = true; /* simulated counter removed: it stalled at 29/30 */
     } else {
       if (frameCounter) frameCounter.hidden = true;
     }
