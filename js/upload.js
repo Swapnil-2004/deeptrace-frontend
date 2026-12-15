@@ -214,6 +214,21 @@
      PROCESS FILE
      Entry point for both drag-drop and click-to-browse.
   ================================================================ */
+  function checkMegapixels(file) {
+    const MAX_MP = 6;
+    return new Promise(function (resolve) {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        const mp = img.naturalWidth * img.naturalHeight / 1000000;
+        resolve(mp > MAX_MP ? 'Image is ' + mp.toFixed(1) + ' megapixels (' + img.naturalWidth + 'x' + img.naturalHeight + '). Maximum is ' + MAX_MP + ' megapixels. Please resize it first.' : '');
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(''); };
+      img.src = url;
+    });
+  }
+
   function processFile(file, type) {
     const dz     = type === 'image' ? dzImage : dzVideo;
     const result = validateFile(file, type);
@@ -224,7 +239,7 @@
     }
 
     if (type === 'image') {
-      handleImageFile(file);
+      checkMegapixels(file).then(function (m) { if (m) { showError(dz, m); } else { handleImageFile(file); } });
     } else {
       handleVideoFile(file);
     }
